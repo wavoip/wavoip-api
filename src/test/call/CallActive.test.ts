@@ -61,8 +61,29 @@ describe("CallActive", () => {
             const transport = makeMockTransport({ peerMuted: true } as Partial<ITransport>);
             const mm = makeMockMediaManager();
             const active = CallActiveProxy(call, transport, mm as never, { onEnd: vi.fn() });
+            call.wireTransport(transport);
 
             expect(active.peer.muted).toBe(true);
+        });
+
+        it("UNOFFICIAL peer.muted follows the server's call:peer:muted, not the transport", () => {
+            const call = Call.CreateOffer("call-1", "UNOFFICIAL", peer, "device-token");
+            call.accept();
+            const transport = makeMockTransport({ kind: "ws", peerMuted: true } as Partial<ITransport>);
+            const active = CallActiveProxy(call, transport, makeMockMediaManager() as never, { onEnd: vi.fn() });
+            call.wireTransport(transport);
+
+            expect(active.peer.muted).toBe(false);
+            call.applyServerPeerMuted(true);
+            expect(active.peer.muted).toBe(true);
+        });
+
+        it("transportKind exposes the kind of the transport carrying the call", () => {
+            const call = makeCall();
+            const transport = makeMockTransport({ kind: "ws" } as Partial<ITransport>);
+            const active = CallActiveProxy(call, transport, makeMockMediaManager() as never, { onEnd: vi.fn() });
+
+            expect(active.transportKind).toBe("ws");
         });
 
         it("connectionStatus reads transport.status", () => {
@@ -102,6 +123,7 @@ describe("CallActive", () => {
             const transport = makeMockTransport({ peerMuted: false } as Partial<ITransport>);
             const mm = makeMockMediaManager();
             const active = CallActiveProxy(call, transport, mm as never, { onEnd: vi.fn() });
+            call.wireTransport(transport);
 
             expect(active.peer.muted).toBe(false);
             transport.peerMuted = true;

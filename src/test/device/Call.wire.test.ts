@@ -105,9 +105,9 @@ describe("Call.wireTransport", () => {
         expect(cb).toHaveBeenCalledWith(stats);
     });
 
-    it("UNOFFICIAL transport statsChanged merges client-side fields into server-derived stats", () => {
+    it("UNOFFICIAL over the WS relay merges client-side fields into server-derived stats", () => {
         const call = makeCall("call-1", "UNOFFICIAL");
-        const transport = makeMockTransport();
+        const transport = makeMockTransport("ws");
         call.wireTransport(transport);
         const cb = vi.fn();
         call.on("stats", cb);
@@ -136,6 +136,75 @@ describe("Call.wireTransport", () => {
         expect(last.rx.audio_level).toBe(0.4);
         expect(last.rx.jitter_ms).toBe(12);
         expect(last.audio_context.output_latency_ms).toBe(42);
+    });
+
+    it("UNOFFICIAL over WebRTC merges the browser's client leg with the server's WhatsApp leg", () => {
+        const call = makeCall("call-1", "UNOFFICIAL");
+        const transport = makeMockTransport("webrtc");
+        call.wireTransport(transport);
+        const cb = vi.fn();
+        call.on("stats", cb);
+
+        const browserStats: CallStats = {
+            rtt: { min: 40, max: 60, avg: 50 },
+            tx: { total: 7, total_bytes: 700, loss: 0, bitrate_kbps: 60, audio_level: 0.3 },
+            rx: { total: 6, total_bytes: 600, loss: 1, bitrate_kbps: 58, audio_level: 0.4, jitter_ms: 12 },
+            audio_context: { output_latency_ms: 42 },
+        };
+        (transport as unknown as EventEmitter<TransportEvents>).emit("statsChanged", browserStats);
+        expect(cb).toHaveBeenLastCalledWith(browserStats);
+
+        call.applyServerStats({
+            rtt: { client: { min: 0, max: 0, avg: 0 }, whatsapp: { min: 5, max: 15, avg: 9 } },
+            tx: { total: 100, total_bytes: 5000, loss: 2 },
+            rx: { total: 98, total_bytes: 4900, loss: 1 },
+        });
+
+        expect(cb).toHaveBeenCalledTimes(2);
+        expect(cb).toHaveBeenLastCalledWith({
+            rtt: { min: 40, max: 60, avg: 50 },
+            tx: { total: 100, total_bytes: 5000, loss: 2, bitrate_kbps: 60, audio_level: 0.3 },
+            rx: { total: 98, total_bytes: 4900, loss: 1, bitrate_kbps: 58, audio_level: 0.4, jitter_ms: 12 },
+            audio_context: { output_latency_ms: 42 },
+        });
+    });
+
+    it("OFFICIAL over WebRTC keeps only the browser stats, even with call:stats arriving", () => {
+        const call = makeCall("call-1", "OFFICIAL");
+        const transport = makeMockTransport("webrtc");
+        call.wireTransport(transport);
+        const cb = vi.fn();
+        call.on("stats", cb);
+
+        call.applyServerStats({
+            rtt: { client: { min: 0, max: 0, avg: 0 }, whatsapp: { min: 5, max: 15, avg: 9 } },
+            tx: { total: 100, total_bytes: 5000, loss: 2 },
+            rx: { total: 98, total_bytes: 4900, loss: 1 },
+        });
+        expect(cb).not.toHaveBeenCalled();
+
+        const browserStats: CallStats = {
+            rtt: { min: 40, max: 60, avg: 50 },
+            tx: { total: 7, total_bytes: 700, loss: 0, bitrate_kbps: 60, audio_level: 0.3 },
+            rx: { total: 6, total_bytes: 600, loss: 1, bitrate_kbps: 58, audio_level: 0.4, jitter_ms: 12 },
+            audio_context: { output_latency_ms: 42 },
+        };
+        (transport as unknown as EventEmitter<TransportEvents>).emit("statsChanged", browserStats);
+
+        expect(cb).toHaveBeenCalledExactlyOnceWith(browserStats);
+    });
+
+    it("UNOFFICIAL ignores the transport's peerMuted (the server's call:peer:muted wins)", () => {
+        const call = makeCall("call-1", "UNOFFICIAL");
+        const transport = makeMockTransport("webrtc");
+        const cb = vi.fn();
+        call.on("peerMuted", cb);
+
+        call.wireTransport(transport);
+        (transport as unknown as EventEmitter<TransportEvents>).emit("peerMuted", true);
+
+        expect(cb).not.toHaveBeenCalled();
+        expect(call.peerMuted).toBe(false);
     });
 
     it("transport iceDiagnostics → emits iceDiagnostics", () => {

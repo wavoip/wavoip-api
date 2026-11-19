@@ -7,8 +7,13 @@ icon: download
 
 ## Requisitos
 
-* Um navegador moderno com suporte a WebRTC (Chrome 80+, Firefox 75+, Safari 14.1+)
+* Um navegador moderno com suporte a WebRTC e `Promise.withResolvers` (Chrome 119+, Firefox 121+, Safari 17.4+)
+* Saída UDP liberada da rede do usuário até os servidores de mídia da Wavoip: o áudio WebRTC vai por UDP e ainda não há TURN para contornar uma rede que bloqueie UDP
 * Um token de dispositivo Wavoip — obtido no [painel de controle Wavoip](https://wavoip.com)
+
+{% hint style="warning" %}
+**Relay WebSocket depreciado para chamadas não oficiais.** A partir da 2.9.0, o SDK oferece WebRTC também na chamada não oficial. O relay WebSocket (`transportKind === "ws"`) será desligado em **data a definir**. Até lá, quem escolhe o transporte é o dispositivo: mesmo com o SDK oferecendo WebRTC, ele ainda pode responder com o relay. O SDK também cai no relay quando o navegador não consegue criar a oferta WebRTC. Versões anteriores à 2.9.0 usam só o relay e param de funcionar no desligamento; atualize até lá.
+{% endhint %}
 
 {% hint style="warning" %}
 Esta biblioteca funciona **apenas no navegador**. Ela depende de `navigator.mediaDevices`, `AudioContext`, `RTCPeerConnection` e Socket.IO — nenhum destes está disponível no Node.js.

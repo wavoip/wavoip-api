@@ -32,6 +32,16 @@ export class FakeDeviceSocket {
         return this;
     }
 
+    timeout(_ms: number): { emit: (event: string, ...args: unknown[]) => FakeDeviceSocket } {
+        return {
+            emit: (event: string, ...args: unknown[]) => {
+                const ack = args[args.length - 1];
+                if (typeof ack !== "function") return this.emit(event, ...args);
+                return this.emit(event, ...args.slice(0, -1), (res: unknown) => ack(null, res));
+            },
+        };
+    }
+
     listenerCount(event: string): number {
         return this.listeners.get(event)?.length ?? 0;
     }

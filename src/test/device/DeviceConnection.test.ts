@@ -13,6 +13,25 @@ const { makeSocket, getSocket } = vi.hoisted(() => {
             connect: vi.fn(),
             disconnect: vi.fn(),
             emit: vi.fn() as ReturnType<typeof vi.fn>,
+            timeout(ms: number) {
+                return {
+                    emit: (event: string, ...args: unknown[]) => {
+                        const ack = args[args.length - 1] as (err: unknown, res?: unknown) => void;
+                        let settled = false;
+                        const timer = setTimeout(() => {
+                            if (settled) return;
+                            settled = true;
+                            ack(new Error("operation has timed out"));
+                        }, ms);
+                        (s.emit as (...a: unknown[]) => void)(event, ...args.slice(0, -1), (res: unknown) => {
+                            if (settled) return;
+                            settled = true;
+                            clearTimeout(timer);
+                            ack(null, res);
+                        });
+                    },
+                };
+            },
             on(event: string, cb: SocketListener) {
                 if (!listeners.has(event)) listeners.set(event, []);
                 listeners.get(event)?.push(cb);
@@ -54,13 +73,47 @@ vi.mock("axios", () => ({
     },
 }));
 
+const rtcBehaviour = vi.hoisted(() => ({ createOfferFails: false, stopped: 0 }));
+const wsBehaviour = vi.hoisted(() => ({ startFails: false, started: 0, stopped: 0 }));
+
+vi.mock("@/modules/media/WebSocket", () => ({
+    WebsocketTransport: class {
+        kind = "ws" as const;
+        status = "connected";
+        peerMuted = false;
+        audioAnalyserIn = Promise.resolve({});
+        audioAnalyserOut = Promise.resolve({});
+        start = vi.fn(() => {
+            wsBehaviour.started += 1;
+            return wsBehaviour.startFails ? Promise.reject(new Error("mic denied")) : Promise.resolve();
+        });
+        stop = vi.fn(() => {
+            wsBehaviour.stopped += 1;
+            return Promise.resolve();
+        });
+        on = vi.fn();
+        emit = vi.fn();
+        off = vi.fn();
+    },
+}));
+
 vi.mock("@/modules/media/WebRTC", () => ({
     WebRTCTransport: class {
-        createOffer = vi.fn().mockResolvedValue("v=0\r\nfake-offer-sdp");
+        kind = "webrtc" as const;
+        lastDiagnostics = null;
+        emittedConnectivityIssues = new Set();
+        createOffer = vi.fn(() =>
+            rtcBehaviour.createOfferFails
+                ? Promise.reject(new Error("createOffer failed"))
+                : Promise.resolve("v=0\r\nfake-offer-sdp"),
+        );
         answer = Promise.resolve({ type: "answer", sdp: "v=0\r\nfake-answer-sdp" });
         setAnswer = vi.fn().mockResolvedValue(undefined);
         start = vi.fn().mockResolvedValue(undefined);
-        stop = vi.fn().mockResolvedValue(undefined);
+        stop = vi.fn(() => {
+            rtcBehaviour.stopped += 1;
+            return Promise.resolve();
+        });
         on = vi.fn();
         emit = vi.fn();
         off = vi.fn();
@@ -245,8 +298,75 @@ describe("DeviceConnection — calls map cleanup", () => {
     });
 
     describe("accepting an official offer", () => {
+        function ackCallAccept(socket: ReturnType<typeof getSocket>, response: unknown) {
+            socket.emit.mockImplementation((event: string, ...args: unknown[]) => {
+                if (event !== "call.accept") return;
+                (args[args.length - 1] as (r: unknown) => void)(response);
+            });
+        }
+
+        it("does not go ACTIVE and releases the media when the server refuses call.accept", async () => {
+            const { dc, socket } = makeDeviceConnection();
+            ackCallAccept(socket, { type: "error", result: "CALL_NOT_FOUND" });
+            const received: Offer[] = [];
+            dc.on("offerReceived", (offer) => received.push(offer));
+            socket.receive("call:offer", offerProps("call-1"), vi.fn());
+            const stoppedBefore = rtcBehaviour.stopped;
+
+            const { call, err } = await received[0].accept();
+
+            expect(call).toBeNull();
+            expect(err).toContain("CALL_NOT_FOUND");
+            expect(received[0].status).toBe("CALLING");
+            expect(rtcBehaviour.stopped).toBe(stoppedBefore + 1);
+            expect(callsMap(dc).has("call-1")).toBe(false);
+        });
+
+        it("fails the accept and releases the media when the call.accept ack never arrives", async () => {
+            vi.useFakeTimers();
+            try {
+                const { dc, socket } = makeDeviceConnection();
+                const received: Offer[] = [];
+                dc.on("offerReceived", (offer) => received.push(offer));
+                socket.receive("call:offer", offerProps("call-1"), vi.fn());
+                const stoppedBefore = rtcBehaviour.stopped;
+
+                const accepting = received[0].accept();
+                await vi.advanceTimersByTimeAsync(10_000);
+                const { call, err } = await accepting;
+
+                expect(call).toBeNull();
+                expect(err).toContain("ACK_TIMEOUT");
+                expect(rtcBehaviour.stopped).toBe(stoppedBefore + 1);
+                expect(callsMap(dc).has("call-1")).toBe(false);
+                expect(socket.emit).toHaveBeenCalledWith("call.end", "call-1", expect.any(Function));
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it("fails the accept when the call ends while waiting for the ack", async () => {
+            const { dc, socket } = makeDeviceConnection();
+            socket.emit.mockImplementation((event: string, ...args: unknown[]) => {
+                if (event !== "call.accept") return;
+                socket.receive("call:ended", "call-1");
+                (args[args.length - 1] as (r: unknown) => void)({ type: "success" });
+            });
+            const received: Offer[] = [];
+            dc.on("offerReceived", (offer) => received.push(offer));
+            socket.receive("call:offer", offerProps("call-1"), vi.fn());
+            const stoppedBefore = rtcBehaviour.stopped;
+
+            const { call, err } = await received[0].accept();
+
+            expect(call).toBeNull();
+            expect(err).toContain("call is already ENDED");
+            expect(rtcBehaviour.stopped).toBe(stoppedBefore + 1);
+        });
+
         it("reads ACTIVE once accepted and sends the WebRTC answer", async () => {
             const { dc, socket } = makeDeviceConnection();
+            ackCallAccept(socket, { type: "success" });
             const received: Offer[] = [];
             dc.on("offerReceived", (offer) => received.push(offer));
             socket.receive("call:offer", offerProps("call-1"), vi.fn());
@@ -261,6 +381,135 @@ describe("DeviceConnection — calls map cleanup", () => {
                 { type: "webRTC", sdp: "v=0\r\nfake-answer-sdp" },
                 expect.any(Function),
             );
+        });
+    });
+
+    describe("repeated call:offer for the same id", () => {
+        const relayPlan = { type: "relay" as const, host: "relay.example", port: "443" };
+
+        it("replaces the pending plan on the same Offer, acks it, and accepts over the relay", async () => {
+            const { dc, socket } = makeDeviceConnection();
+            socket.emit.mockImplementation((event: string, ...args: unknown[]) => {
+                if (event !== "call.accept") return;
+                (args[args.length - 1] as (r: unknown) => void)({ type: "success" });
+            });
+            const received: Offer[] = [];
+            dc.on("offerReceived", (offer) => received.push(offer));
+            const firstAck = vi.fn();
+            const secondAck = vi.fn();
+
+            socket.receive("call:offer", offerProps("call-1"), firstAck);
+            socket.receive("call:offer", { ...offerProps("call-1"), offer: relayPlan }, secondAck);
+
+            expect(received).toHaveLength(1);
+            expect(firstAck).toHaveBeenCalledOnce();
+            expect(secondAck).toHaveBeenCalledOnce();
+
+            const { call, err } = await received[0].accept();
+
+            expect(err).toBeNull();
+            expect(call?.transportKind).toBe("ws");
+            const accepts = socket.emit.mock.calls.filter((c: unknown[]) => c[0] === "call.accept");
+            expect(accepts).toHaveLength(1);
+            expect(accepts[0][2]).toEqual({ type: "none" });
+        });
+
+        it("keeps an accept already in flight on the old plan and does not accept twice", async () => {
+            const { dc, socket } = makeDeviceConnection();
+            const pendingAcks: Array<(r: unknown) => void> = [];
+            socket.emit.mockImplementation((event: string, ...args: unknown[]) => {
+                if (event !== "call.accept") return;
+                pendingAcks.push(args[args.length - 1] as (r: unknown) => void);
+            });
+            const received: Offer[] = [];
+            dc.on("offerReceived", (offer) => received.push(offer));
+            socket.receive("call:offer", offerProps("call-1"), vi.fn());
+
+            const accepting = received[0].accept();
+            await vi.waitFor(() => expect(pendingAcks).toHaveLength(1));
+            socket.receive("call:offer", { ...offerProps("call-1"), offer: relayPlan }, vi.fn());
+            const second = await received[0].accept();
+            pendingAcks[0]({ type: "success" });
+            const first = await accepting;
+
+            expect(received).toHaveLength(1);
+            expect(second.err).toContain("Offer already accepted");
+            expect(first.err).toBeNull();
+            expect(first.call?.transportKind).toBe("webrtc");
+            expect(socket.emit.mock.calls.filter((c: unknown[]) => c[0] === "call.accept")).toHaveLength(1);
+        });
+
+        it("treats an offer whose earlier call already ended as a new one", () => {
+            const { dc, socket } = makeDeviceConnection();
+            const received: Offer[] = [];
+            dc.on("offerReceived", (offer) => received.push(offer));
+
+            socket.receive("call:offer", offerProps("call-1"), vi.fn());
+            socket.receive("call:ended", "call-1");
+            socket.receive("call:offer", offerProps("call-1"), vi.fn());
+
+            expect(received).toHaveLength(2);
+        });
+    });
+
+    describe("accepting a relay offer", () => {
+        const relayOffer = (id: string) => ({
+            id,
+            peer,
+            offer: { type: "relay" as const, host: "relay.example", port: "443" },
+        });
+
+        function receiveRelayOffer(ack: unknown) {
+            const { dc, socket } = makeDeviceConnection();
+            socket.emit.mockImplementation((event: string, ...args: unknown[]) => {
+                if (event !== "call.accept") return;
+                (args[args.length - 1] as (r: unknown) => void)(ack);
+            });
+            const received: Offer[] = [];
+            dc.on("offerReceived", (offer) => received.push(offer));
+            socket.receive("call:offer", relayOffer("call-r"), vi.fn());
+            return { dc, offer: received[0] };
+        }
+
+        it("goes ACTIVE over the WS relay once the server acks", async () => {
+            const { offer } = receiveRelayOffer({ type: "success" });
+
+            const { call, err } = await offer.accept();
+
+            expect(err).toBeNull();
+            expect(call?.status).toBe("ACTIVE");
+            expect(call?.transportKind).toBe("ws");
+        });
+
+        it("stops the started relay and unregisters the call when the server refuses", async () => {
+            const { dc, offer } = receiveRelayOffer({ type: "error", result: "CALL_NOT_FOUND" });
+            const before = { ...wsBehaviour };
+
+            const { call, err } = await offer.accept();
+
+            expect(call).toBeNull();
+            expect(err).toContain("CALL_NOT_FOUND");
+            expect(wsBehaviour.started).toBe(before.started + 1);
+            expect(wsBehaviour.stopped).toBe(before.stopped + 1);
+            expect(offer.status).toBe("CALLING");
+            expect(callsMap(dc).has("call-r")).toBe(false);
+        });
+
+        it("fails the accept and stops the relay when its start rejects", async () => {
+            wsBehaviour.startFails = true;
+            try {
+                const { dc, offer } = receiveRelayOffer({ type: "success" });
+                const stoppedBefore = wsBehaviour.stopped;
+
+                const { call, err } = await offer.accept();
+
+                expect(call).toBeNull();
+                expect(err).toContain("mic denied");
+                expect(wsBehaviour.stopped).toBe(stoppedBefore + 1);
+                expect(callsMap(dc).has("call-r")).toBe(false);
+            } finally {
+                wsBehaviour.startFails = false;
+            }
         });
     });
 
@@ -357,15 +606,68 @@ describe("DeviceConnection — calls map cleanup", () => {
             expect(mediaPlan.sdp).toBe("v=0\r\nfake-offer-sdp");
         });
 
-        it("sends none mediaplan in call.start when device callType is unofficial", async () => {
+        it("sends webRTC mediaplan in call.start when device callType is unofficial", async () => {
             const { dc, socket } = setupStartCall("call-out-1", "UNOFFICIAL");
 
             await dc.startCall("5511999999999");
 
             const callStartEmit = socket.emit.mock.calls.find((c: unknown[]) => c[0] === "call.start");
-            expect(callStartEmit).toBeDefined();
-            const [, , mediaPlan] = callStartEmit as [string, string, { type: string }];
-            expect(mediaPlan.type).toBe("none");
+            const [, , mediaPlan] = callStartEmit as [string, string, { type: string; sdp?: string }];
+            expect(mediaPlan).toEqual({ type: "webRTC", sdp: "v=0\r\nfake-offer-sdp" });
+        });
+
+        it("falls back to the none mediaplan for an unofficial call when createOffer fails", async () => {
+            const { dc, socket } = setupStartCall("call-out-1", "UNOFFICIAL");
+            rtcBehaviour.createOfferFails = true;
+
+            try {
+                const result = await dc.startCall("5511999999999");
+
+                expect(result.err).toBeUndefined();
+                const callStartEmit = socket.emit.mock.calls.find((c: unknown[]) => c[0] === "call.start");
+                const [, , mediaPlan] = callStartEmit as [string, string, { type: string }];
+                expect(mediaPlan).toEqual({ type: "none" });
+            } finally {
+                rtcBehaviour.createOfferFails = false;
+            }
+        });
+
+        it("gives up and releases the pre-built transport when the call.start ack never arrives", async () => {
+            vi.useFakeTimers();
+            try {
+                const { dc, socket } = makeDeviceConnection();
+                socket.receive("device:init", "UP", "UNOFFICIAL", null, null, false);
+                const stoppedBefore = rtcBehaviour.stopped;
+
+                let settled = false;
+                const starting = dc.startCall("5511999999999").finally(() => {
+                    settled = true;
+                });
+                await vi.advanceTimersByTimeAsync(10_000);
+                expect(settled).toBe(false);
+                await vi.advanceTimersByTimeAsync(20_000);
+                const result = await starting;
+
+                expect(result.err).toBe("ACK_TIMEOUT");
+                expect(rtcBehaviour.stopped).toBe(stoppedBefore + 1);
+                expect(callsMap(dc).size).toBe(0);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it("returns the error for an official call when createOffer fails", async () => {
+            const { dc, socket } = setupStartCall("call-out-1", "OFFICIAL");
+            rtcBehaviour.createOfferFails = true;
+
+            try {
+                const result = await dc.startCall("5511999999999");
+
+                expect(result.err).toBe("createOffer failed");
+                expect(socket.emit.mock.calls.some((c: unknown[]) => c[0] === "call.start")).toBe(false);
+            } finally {
+                rtcBehaviour.createOfferFails = false;
+            }
         });
 
         it("outgoing Call.type follows device.callType, not the server response 'type'", async () => {

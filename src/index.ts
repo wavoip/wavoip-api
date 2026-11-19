@@ -10,7 +10,7 @@ export type { CallPeer } from "@/modules/call/Peer";
 export type { ConnectionStatus, DeviceStatus, Contact } from "@/modules/device/Device";
 export type { Device, DeviceEvents } from "@/modules/device/DeviceConnection";
 
-export type { TransportStatus } from "@/modules/media/ITransport";
+export type { TransportKind, TransportStatus } from "@/modules/media/ITransport";
 export type {
     ConnectivityIssue,
     IceCandidateKind,

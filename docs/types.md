@@ -17,6 +17,7 @@ import type {
     DeviceStatus, Contact,
     IceDiagnostics, IceCandidateKind, ConnectivityIssue,
     StunProbeResult,
+    TransportKind,
     TransportStatus,
     Unsubscribe,
 } from "@wavoip/wavoip-api"
@@ -51,13 +52,15 @@ próprio. Instâncias antigas não informam o desfecho e reportam `ENDED`.
 ### `CallType`
 
 ```typescript
-type CallType = "official" | "unofficial"
+type CallType = "OFFICIAL" | "UNOFFICIAL"
 ```
 
-| Valor          | Transporte          | Descrição                                          |
-| -------------- | ------------------- | -------------------------------------------------- |
-| `"official"`   | WebRTC              | Chamada nativa do WhatsApp usando SRTP.            |
-| `"unofficial"` | Relay via WebSocket | Áudio retransmitido pelos servidores Wavoip.       |
+| Valor          | Transporte                                   | Descrição                                          |
+| -------------- | -------------------------------------------- | -------------------------------------------------- |
+| `"OFFICIAL"`   | WebRTC                                       | Chamada pela API oficial do WhatsApp.              |
+| `"UNOFFICIAL"` | WebRTC; relay WebSocket (depreciado) quando o dispositivo o escolhe | Chamada pelo WhatsApp não oficial, com o áudio passando pelos servidores Wavoip. Até o desligamento do relay, o dispositivo ainda pode responder com ele mesmo com o SDK oferecendo WebRTC. O relay também entra quando o navegador não consegue criar a oferta WebRTC. |
+
+O tipo da chamada não diz qual transporte leva o áudio: use [`TransportKind`](#transportkind) no `CallActive.transportKind`.
 
 ### `CallDirection`
 
@@ -82,7 +85,7 @@ type CallPeer = {
 
 ## Estatísticas de chamada
 
-`CallStats` é o snapshot retornado por [`CallActive.getStats()`](calls/active.md#getstats). Em chamadas `official` todos os campos vêm de `RTCPeerConnection.getStats()`. Em chamadas `unofficial` os campos de RTT, perda e totais vêm do push `serverStats` do servidor, enquanto bitrate, audio levels, jitter RX e latência de saída vêm das medições do transporte WebSocket — `getStats()` retorna os dois mesclados.
+`CallStats` é o snapshot retornado por [`CallActive.getStats()`](calls/active.md#getstats). Em chamadas `OFFICIAL` todos os campos vêm de `RTCPeerConnection.getStats()`. Em chamadas `UNOFFICIAL`, em qualquer transporte, perda e totais vêm do push `serverStats` do servidor (perna do WhatsApp), enquanto bitrate, audio levels, jitter RX e latência de saída vêm do cliente — `getStats()` retorna os dois mesclados. O RTT é o da perna do cliente: no `webrtc` vem do navegador, no relay `ws` vem do servidor. Veja a [tabela de origem dos campos](calls/active.md#estatisticas-de-chamada).
 
 ```typescript
 type CallStats = {
@@ -216,6 +219,14 @@ type Contact = {
 ```typescript
 type TransportStatus = "disconnected" | "connecting" | "connected" | "reconnecting"
 ```
+
+### `TransportKind`
+
+```typescript
+type TransportKind = "webrtc" | "ws"
+```
+
+Transporte que leva o áudio de uma chamada ativa (`CallActive.transportKind`). `"ws"` é o relay WebSocket, depreciado para chamadas não oficiais; até o desligamento o dispositivo ainda pode escolhê-lo.
 
 ---
 

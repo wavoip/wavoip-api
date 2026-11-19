@@ -1,4 +1,5 @@
 import { Call, type CallType, type Peer } from "@/modules/device/Call";
+import type { MediaPlan } from "@/modules/device/WebSocket";
 import { t } from "@/modules/shared/i18n";
 
 /**
@@ -34,9 +35,8 @@ export class DeviceModel {
 
     constructor(public readonly token: string) {}
 
-    receiveOffer(id: string, peer: Peer) {
-        const offer = Call.CreateOffer(id, this.callType, peer, this.token);
-        return offer;
+    receiveOffer(id: string, peer: Peer, offeredMedia: MediaPlan) {
+        return Call.CreateOffer(id, this.callType, peer, this.token, offeredMedia);
     }
 
     canCall(): { err?: string } {

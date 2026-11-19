@@ -47,6 +47,12 @@ call.on("unanswered", () => console.log("Sem resposta"))
 
 **Falha** — `{ call: null; err: { message: string; devices: { token: string; reason: string }[] } }`
 
+Um dispositivo que não confirma o início da chamada em 30 segundos entra em `devices` com o motivo `ACK_TIMEOUT`.
+
+{% hint style="warning" %}
+`startCall` pede o microfone e coleta os candidatos ICE antes de discar, nas chamadas oficiais e não oficiais: chame-o a partir de um gesto do usuário (clique em botão, etc.). Se o navegador não conseguir montar a oferta WebRTC, a chamada não oficial segue pelo relay WebSocket (depreciado) e a oficial falha.
+{% endhint %}
+
 {% hint style="info" %}
 `startCall` tenta cada dispositivo elegível em sequência. O primeiro dispositivo que iniciar a chamada com sucesso é usado; os demais não são tentados. Use `fromTokens` para controlar quais dispositivos participam.
 {% endhint %}
@@ -58,7 +64,7 @@ call.on("unanswered", () => console.log("Sem resposta"))
 | Propriedade                       | Tipo            | Descrição                                                  |
 | --------------------------------- | --------------- | ---------------------------------------------------------- |
 | `id`                              | `string`        | Identificador único da chamada.                            |
-| `type`                            | `CallType`      | `"official"` ou `"unofficial"`.                            |
+| `type`                            | `CallType`      | `"OFFICIAL"` ou `"UNOFFICIAL"`.                            |
 | `direction`                       | `CallDirection` | Sempre `"OUTGOING"`.                                       |
 | `peer`                            | `CallPeer`      | Telefone, nome de exibição e foto de perfil do destinatário.|
 | `deviceToken`                     | `string`        | Token do dispositivo que está realizando a chamada.        |

@@ -7,6 +7,10 @@ icon: phone
 
 Um objeto `CallActive` é fornecido quando uma oferta recebida é aceita ou quando uma chamada realizada é atendida pelo destinatário. Ele oferece controle total sobre a chamada em andamento.
 
+{% hint style="warning" %}
+**Relay WebSocket depreciado para chamadas não oficiais.** A partir da 2.9.0, o SDK oferece WebRTC também na chamada não oficial. O relay WebSocket (`transportKind === "ws"`) será desligado em **data a definir**. Até lá, quem escolhe o transporte é o dispositivo: mesmo com o SDK oferecendo WebRTC, ele ainda pode responder com o relay. O SDK também cai no relay quando o navegador não consegue criar a oferta WebRTC. Versões anteriores à 2.9.0 usam só o relay e param de funcionar no desligamento; atualize até lá.
+{% endhint %}
+
 ---
 
 ## Propriedades
@@ -14,12 +18,13 @@ Um objeto `CallActive` é fornecido quando uma oferta recebida é aceita ou quan
 | Propriedade           | Tipo                    | Descrição                                                              |
 | --------------------- | ----------------------- | ---------------------------------------------------------------------- |
 | `id`                  | `string`                | Identificador único da chamada.                                        |
-| `type`                | `CallType`              | `"official"` (WebRTC) ou `"unofficial"` (relay).                       |
+| `type`                | `CallType`              | `"OFFICIAL"` ou `"UNOFFICIAL"`. Não diz qual transporte leva o áudio — para isso use `transportKind`. |
 | `direction`           | `CallDirection`         | `"INCOMING"` ou `"OUTGOING"`.                                          |
 | `peer`                | `CallPeer`              | Parte remota — telefone, nome de exibição, foto de perfil e mudo.      |
 | `deviceToken`         | `string`                | Token do dispositivo que gerencia esta chamada.                        |
 | `status`              | `CallStatus`            | Estado atual da chamada. Acompanha os eventos do servidor: dentro de qualquer handler já traz o valor novo. |
 | `connectionStatus`    | `TransportStatus`       | Estado do transporte de mídia: `"connecting"`, `"connected"`, `"reconnecting"` ou `"disconnected"`. |
+| `transportKind`       | `TransportKind`         | Transporte que leva o áudio da chamada: `"webrtc"` ou `"ws"` (relay WebSocket, depreciado; o dispositivo ainda pode escolhê-lo até o desligamento). |
 | `audioAnalyserIn`     | `Promise<AnalyserNode>` | Resolve para um `AnalyserNode` conectado ao stream de áudio **recebido** (par → alto-falante local). |
 | `audioAnalyserOut`    | `Promise<AnalyserNode>` | Resolve para um `AnalyserNode` conectado ao stream de áudio **enviado** (microfone local → par). |
 | ~~`device_token`~~ **(deprecated)** | `string` | **Use `deviceToken` no lugar.** Acesso emite `console.warn` único. |
@@ -62,8 +67,8 @@ console.log(`RTT médio: ${stats.rtt.avg}ms | bitrate RX: ${stats.rx.bitrate_kbp
 
 Comportamento por tipo de chamada:
 
-- **`official`**: dispara `pc.getStats()` no transporte WebRTC e retorna o snapshot resultante (RTT par-a-par, perda, bitrate, audio level, jitter).
-- **`unofficial`** (relay): mescla os campos do lado cliente medidos pelo transporte WebSocket (bitrate, audio level, jitter RX, latência de saída) com a última projeção de `serverStats` recebida via push do servidor (RTT, perda, totais). Apenas a combinação tem a imagem completa — nenhum lado sozinho a possui.
+- **`OFFICIAL`**: dispara `pc.getStats()` no transporte WebRTC e retorna o snapshot resultante (RTT, perda, bitrate, audio level, jitter).
+- **`UNOFFICIAL`**, em qualquer transporte: mescla o que o cliente mede (bitrate, audio level, jitter RX, latência de saída) com a última projeção de `serverStats` recebida via push do servidor (perda e totais da perna do WhatsApp). Apenas a combinação tem a imagem completa — nenhum lado sozinho a possui. O RTT é o da perna do cliente: no `webrtc` vem do navegador; no `ws` (relay) vem do servidor, que o mede pelo keepalive do WebSocket. Veja [a origem de cada campo](#estatisticas-de-chamada).
 
 Antes do transporte ser conectado (raro, apenas durante a transição `RINGING` → `ACTIVE`), retorna um snapshot vazio com zeros.
 
@@ -80,11 +85,11 @@ Assine com `call.on(evento, callback)`. Retorna uma função `Unsubscribe`.
 | Evento              | Payload             | Descrição                                                                                                              |
 | ------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `ended`             | —                   | Chamada encerrada (por qualquer uma das partes).                                                                       |
-| `peerMute`          | —                   | Parte remota silenciou o microfone.                                                                                    |
+| `peerMute`          | —                   | Parte remota silenciou o microfone. Em chamadas não oficiais vem do servidor (`call:peer:muted`), que sabe do mudo no WhatsApp; em chamadas oficiais vem do mudo da faixa remota do WebRTC. |
 | `peerUnmute`        | —                   | Parte remota ativou o microfone.                                                                                       |
 | `connectionStatus`  | `TransportStatus`   | Estado de conexão do transporte de mídia mudou.                                                                        |
 | ~~`stats`~~ **(deprecated)** | `CallStats`         | Tick fixo de 200ms com `CallStats`. **Use [`getStats()`](#getstats) no lugar** — você controla a cadência. Ainda disparado por retrocompatibilidade; emite um aviso `console.warn` único na primeira assinatura. |
-| ~~`serverStats`~~ **(deprecated)** | `ServerCallStats`   | `call:stats` bruto enviado pelo servidor (RTT servidor↔cliente e servidor↔WhatsApp). **Use [`getStats()`](#getstats) no lugar** — os mesmos campos já estão mesclados ali para chamadas `unofficial`. Emite um aviso `console.warn` único na primeira assinatura. |
+| ~~`serverStats`~~ **(deprecated)** | `ServerCallStats`   | `call:stats` bruto enviado pelo servidor (RTT servidor↔cliente e servidor↔WhatsApp). **Use [`getStats()`](#getstats) no lugar** — perda e totais já estão mesclados ali para chamadas `UNOFFICIAL`; o RTT servidor↔WhatsApp só existe aqui. Emite um aviso `console.warn` único na primeira assinatura. |
 | `iceDiagnostics`    | `IceDiagnostics`    | Diagnóstico da coleta ICE (duração, candidatos por tipo, STUN/TURN alcançados, par selecionado). Replay em listeners tardios. |
 | `connectivityIssue` | `ConnectivityIssue` | Problema de conectividade detectado (`STUN_UNREACHABLE`, `ICE_GATHERING_TIMEOUT`, `ICE_CONNECTION_FAILED`, `NO_HOST_CANDIDATES`, `SYMMETRIC_NAT_SUSPECTED`). Todos os problemas observados são re-emitidos para listeners tardios. |
 | `error`             | `CallFailReason`    | Servidor sinalizou falha da chamada. Veja [`CallFailReason`](../types.md#callfailreason) para a lista de motivos.      |
@@ -189,10 +194,16 @@ type CallStats = {
 }
 ```
 
-A origem dos campos depende do tipo da chamada:
+A origem dos campos depende do tipo da chamada e, na não oficial, do transporte (`transportKind`):
 
-- **Chamada oficial**: tudo medido localmente pelo `RTCPeerConnection.getStats()` (RTT par-a-par, perda, bitrate, audio levels, jitter).
-- **Chamada não oficial (relay)**: o servidor envia `RTT` / `loss` / totais via `call:stats`; o transporte WebSocket mede `bitrate_kbps`, `audio_level` (tx/rx), `rx.jitter_ms` e `audio_context.output_latency_ms`. `getStats()` retorna a mescla.
+| Campo | `OFFICIAL` | `UNOFFICIAL` no `webrtc` | `UNOFFICIAL` no `ws` (relay, depreciado) |
+| --- | --- | --- | --- |
+| `rtt` | navegador | navegador (perna do cliente) | servidor (`call:stats`, keepalive do WebSocket) |
+| `tx` / `rx` `total`, `total_bytes`, `loss` | navegador | servidor (`call:stats`, perna do WhatsApp) | servidor (`call:stats`) |
+| `bitrate_kbps`, `audio_level`, `rx.jitter_ms` | navegador | navegador | transporte WebSocket |
+| `audio_context.output_latency_ms` | navegador | navegador | transporte WebSocket |
+
+Quando um campo existe dos dois lados, a perna do cliente vale o que o navegador mede e a perna do WhatsApp vale o que o servidor manda. No `webrtc` o servidor não mede o RTT do cliente, e esse valor do `call:stats` é ignorado. Antes do primeiro `call:stats`, uma chamada não oficial no `webrtc` mostra os totais e a perda do navegador. `getStats()` retorna a mescla.
 
 `ServerCallStats` permanece exposto para quem precisa do RTT separado servidor↔cliente / servidor↔WhatsApp em chamadas não oficiais:
 
@@ -233,7 +244,9 @@ Veja [Tipos → Diagnóstico ICE](../types.md#diagnostico-ice) para os payloads 
 
 ## Recuperação de conexão
 
-Para chamadas não oficiais (relay), o transporte WebSocket se reconecta automaticamente em desconexões inesperadas. O evento `connectionStatus` rastreia isso:
+No transporte `webrtc` não há reconexão pela biblioteca: o navegador recupera sozinho uma queda curta do ICE (`connectionStatus` vai a `"disconnected"` e volta a `"connected"`), e uma falha do ICE emite `connectivityIssue` com `ICE_CONNECTION_FAILED`.
+
+No transporte `ws` (relay), o WebSocket se reconecta automaticamente em desconexões inesperadas. O evento `connectionStatus` rastreia isso:
 
 {% stepper %}
 {% step %}

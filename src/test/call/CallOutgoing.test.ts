@@ -5,10 +5,34 @@ import type { WebRTCTransport } from "@/modules/media/WebRTC";
 import { EventEmitter } from "@/modules/shared/EventEmitter";
 import { describe, expect, it, vi } from "vitest";
 
+const relayTransports = vi.hoisted(() => [] as { plan: unknown; started: boolean; stops: number }[]);
+const relayStartGate = vi.hoisted(() => ({ pending: null as Promise<void> | null }));
+
+vi.mock("@/modules/media/WebSocket", async () => {
+    const { FakeTransport } = await import("@/test/fakes/FakeTransport");
+    return {
+        WebsocketTransport: class extends FakeTransport {
+            readonly record: { plan: unknown; started: boolean; stops: number };
+            constructor(_mediaManager: unknown, plan: unknown) {
+                super();
+                this.record = { plan, started: false, stops: 0 };
+                relayTransports.push(this.record);
+            }
+            override async start(): Promise<void> {
+                if (relayStartGate.pending) await relayStartGate.pending;
+                this.record.started = true;
+            }
+            override async stop(): Promise<void> {
+                this.record.stops += 1;
+            }
+        },
+    };
+});
+
 const peer = { phone: "5511999999999", displayName: "Test", profilePicture: null };
 
-function makeCall() {
-    return new Call("call-1", "OFFICIAL", "OUTGOING", peer, "device-token", "RINGING");
+function makeCall(type: "OFFICIAL" | "UNOFFICIAL" = "OFFICIAL") {
+    return new Call("call-1", type, "OUTGOING", peer, "device-token", "RINGING");
 }
 
 /**
@@ -58,6 +82,9 @@ function makeMockPreBuiltTransport() {
     t.stop = vi.fn().mockResolvedValue(undefined);
     t.start = vi.fn().mockResolvedValue(undefined);
     t.setAnswer = vi.fn().mockResolvedValue(undefined);
+    (t as unknown as { kind: string }).kind = "webrtc";
+    (t as unknown as { lastDiagnostics: null }).lastDiagnostics = null;
+    (t as unknown as { emittedConnectivityIssues: Set<string> }).emittedConnectivityIssues = new Set();
     (t as unknown as { status: string }).status = "disconnected";
     (t as unknown as { peerMuted: boolean }).peerMuted = false;
     (t as unknown as { audioAnalyserIn: Promise<AnalyserNode> }).audioAnalyserIn = Promise.resolve(
@@ -223,6 +250,10 @@ describe("CallOutgoing", () => {
 
             expect(preBuilt.stop).toHaveBeenCalledOnce();
             expect(endedCb).toHaveBeenCalledOnce();
+            expect(socket.emit).toHaveBeenCalledWith("call.end", "call-1", expect.any(Function));
+
+            call.emit("ended");
+            expect(endedCb).toHaveBeenCalledOnce();
         });
 
         it("start() throw during handover stops preBuiltTransport and emits 'ended' (B7)", async () => {
@@ -241,6 +272,112 @@ describe("CallOutgoing", () => {
 
             expect(preBuilt.stop).toHaveBeenCalledOnce();
             expect(endedCb).toHaveBeenCalledOnce();
+        });
+    });
+
+    describe("answer from the server", () => {
+        function sentEvents(socket: ReturnType<typeof makeMockSocket>): string[] {
+            return socket.emit.mock.calls.map((c: unknown[]) => c[0] as string);
+        }
+
+        it("UNOFFICIAL webRTC answer completes the pre-built transport and goes active on it", async () => {
+            const call = makeCall("UNOFFICIAL");
+            const socket = makeMockSocket();
+            const preBuilt = makeMockPreBuiltTransport();
+            const outgoing = CallOutgoingProxy(call, socket, makeMockMediaManager() as never, preBuilt);
+            const accepted = vi.fn();
+            outgoing.on("peerAccept", accepted);
+
+            call.emit("answered", { type: "webRTC", sdp: "answer-sdp" });
+            await new Promise((r) => setTimeout(r, 0));
+
+            expect(preBuilt.setAnswer).toHaveBeenCalledWith("answer-sdp");
+            expect(preBuilt.stop).not.toHaveBeenCalled();
+            expect(accepted.mock.calls[0][0].transportKind).toBe("webrtc");
+            expect(sentEvents(socket)).not.toContain("call.accept");
+        });
+
+        it("relay answer with a pre-built WebRTC transport drops it and continues over WSS", async () => {
+            relayTransports.length = 0;
+            const call = makeCall("UNOFFICIAL");
+            const socket = makeMockSocket();
+            const preBuilt = makeMockPreBuiltTransport();
+            const outgoing = CallOutgoingProxy(call, socket, makeMockMediaManager() as never, preBuilt);
+            const accepted = vi.fn();
+            outgoing.on("peerAccept", accepted);
+
+            const relay = { type: "relay", host: "relay.example", port: "443" };
+            call.emit("answered", relay as never);
+            await new Promise((r) => setTimeout(r, 0));
+
+            expect(preBuilt.stop).toHaveBeenCalledOnce();
+            expect(preBuilt.setAnswer).not.toHaveBeenCalled();
+            expect(relayTransports).toEqual([{ plan: relay, started: true, stops: 0 }]);
+            expect(accepted.mock.calls[0][0].transportKind).toBe("ws");
+            expect(sentEvents(socket)).not.toContain("call.accept");
+        });
+
+        it("call:ended while the pre-built transport is being set up stops it and skips peerAccept", async () => {
+            const call = makeCall("UNOFFICIAL");
+            const socket = makeMockSocket();
+            const preBuilt = makeMockPreBuiltTransport();
+            const { promise: answerApplied, resolve: applyAnswer } = Promise.withResolvers<void>();
+            preBuilt.setAnswer = vi.fn(() => answerApplied);
+            const outgoing = CallOutgoingProxy(call, socket, makeMockMediaManager() as never, preBuilt);
+            const accepted = vi.fn();
+            const ended = vi.fn();
+            outgoing.on("peerAccept", accepted);
+            outgoing.on("ended", ended);
+
+            call.emit("answered", { type: "webRTC", sdp: "answer-sdp" });
+            call.emit("ended");
+            applyAnswer();
+            await new Promise((r) => setTimeout(r, 0));
+
+            expect(accepted).not.toHaveBeenCalled();
+            expect(ended).toHaveBeenCalledOnce();
+            expect(preBuilt.stop).toHaveBeenCalled();
+            expect(sentEvents(socket)).not.toContain("call.end");
+        });
+
+        it("call:ended while the relay is starting stops it and skips peerAccept", async () => {
+            relayTransports.length = 0;
+            const { promise, resolve } = Promise.withResolvers<void>();
+            relayStartGate.pending = promise;
+            try {
+                const call = makeCall("UNOFFICIAL");
+                const outgoing = CallOutgoingProxy(call, makeMockSocket(), makeMockMediaManager() as never);
+                const accepted = vi.fn();
+                outgoing.on("peerAccept", accepted);
+
+                call.emit("answered", { type: "relay", host: "relay.example", port: "443" } as never);
+                await new Promise((r) => setTimeout(r, 0));
+                call.emit("ended");
+                resolve();
+                await new Promise((r) => setTimeout(r, 0));
+
+                expect(accepted).not.toHaveBeenCalled();
+                expect(relayTransports[0].stops).toBe(1);
+            } finally {
+                relayStartGate.pending = null;
+            }
+        });
+
+        it("a webRTC answer without a pre-built transport ends the call instead of answering late", async () => {
+            const call = makeCall("UNOFFICIAL");
+            const socket = makeMockSocket();
+            const outgoing = CallOutgoingProxy(call, socket, makeMockMediaManager() as never);
+            const ended = vi.fn();
+            const accepted = vi.fn();
+            outgoing.on("ended", ended);
+            outgoing.on("peerAccept", accepted);
+
+            call.emit("answered", { type: "webRTC", sdp: "late-offer-sdp" });
+            await new Promise((r) => setTimeout(r, 0));
+
+            expect(ended).toHaveBeenCalledOnce();
+            expect(accepted).not.toHaveBeenCalled();
+            expect(sentEvents(socket)).toEqual(["call.end"]);
         });
     });
 

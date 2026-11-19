@@ -11,9 +11,9 @@ function makeCall(type: "OFFICIAL" | "UNOFFICIAL" = "OFFICIAL") {
     return Call.CreateOffer("call-1", type, peer, "device-token");
 }
 
-function makeMockTransport(): IRTCTransport {
+function makeMockTransport(kind: "webrtc" | "ws" = "webrtc"): IRTCTransport {
     const t = new EventEmitter<TransportEvents>() as unknown as IRTCTransport;
-    (t as unknown as { kind: string }).kind = "webrtc";
+    (t as unknown as { kind: string }).kind = kind;
     t.status = "disconnected";
     t.peerMuted = false;
     t.audioAnalyserIn = Promise.resolve({} as AnalyserNode);
@@ -69,9 +69,9 @@ describe("Call.getStats — pull-based stats API", () => {
         expect(transport.getStats).toHaveBeenCalled();
     });
 
-    it("returns the merged UNOFFICIAL stats from server projection + transport pull", async () => {
+    it("returns the merged stats from server projection + transport pull over the WS relay", async () => {
         const call = makeCall("UNOFFICIAL");
-        const transport = makeMockTransport();
+        const transport = makeMockTransport("ws");
         call.wireTransport(transport);
 
         const serverStats: ServerCallStats = {
@@ -95,6 +95,68 @@ describe("Call.getStats — pull-based stats API", () => {
         expect(s.tx.bitrate_kbps).toBe(60);
         expect(s.rx.jitter_ms).toBe(12);
         expect(s.audio_context.output_latency_ms).toBe(42);
+    });
+
+    it("merges browser client-leg stats with the server's WhatsApp leg for an UNOFFICIAL call over WebRTC", async () => {
+        const call = makeCall("UNOFFICIAL");
+        const transport = makeMockTransport("webrtc");
+        call.wireTransport(transport);
+
+        call.applyServerStats({
+            rtt: { client: { min: 0, max: 0, avg: 0 }, whatsapp: { min: 5, max: 15, avg: 9 } },
+            tx: { total: 100, total_bytes: 5000, loss: 2 },
+            rx: { total: 98, total_bytes: 4900, loss: 1 },
+        });
+        const browserStats: CallStats = {
+            rtt: { min: 40, max: 60, avg: 50 },
+            tx: { total: 7, total_bytes: 700, loss: 0, bitrate_kbps: 60, audio_level: 0.3 },
+            rx: { total: 6, total_bytes: 600, loss: 1, bitrate_kbps: 58, audio_level: 0.4, jitter_ms: 12 },
+            audio_context: { output_latency_ms: 42 },
+        };
+        (transport.getStats as ReturnType<typeof vi.fn>).mockResolvedValue(browserStats);
+
+        expect(await call.getStats()).toEqual({
+            rtt: { min: 40, max: 60, avg: 50 },
+            tx: { total: 100, total_bytes: 5000, loss: 2, bitrate_kbps: 60, audio_level: 0.3 },
+            rx: { total: 98, total_bytes: 4900, loss: 1, bitrate_kbps: 58, audio_level: 0.4, jitter_ms: 12 },
+            audio_context: { output_latency_ms: 42 },
+        });
+    });
+
+    it("returns the browser stats for an UNOFFICIAL call over WebRTC before any call:stats", async () => {
+        const call = makeCall("UNOFFICIAL");
+        const transport = makeMockTransport("webrtc");
+        call.wireTransport(transport);
+        const browserStats: CallStats = {
+            rtt: { min: 40, max: 60, avg: 50 },
+            tx: { total: 7, total_bytes: 700, loss: 0, bitrate_kbps: 60, audio_level: 0.3 },
+            rx: { total: 6, total_bytes: 600, loss: 1, bitrate_kbps: 58, audio_level: 0.4, jitter_ms: 12 },
+            audio_context: { output_latency_ms: 42 },
+        };
+        (transport.getStats as ReturnType<typeof vi.fn>).mockResolvedValue(browserStats);
+
+        expect(await call.getStats()).toEqual(browserStats);
+    });
+
+    it("returns only the browser stats for an OFFICIAL call even after call:stats", async () => {
+        const call = makeCall("OFFICIAL");
+        const transport = makeMockTransport("webrtc");
+        call.wireTransport(transport);
+
+        call.applyServerStats({
+            rtt: { client: { min: 0, max: 0, avg: 0 }, whatsapp: { min: 5, max: 15, avg: 9 } },
+            tx: { total: 100, total_bytes: 5000, loss: 2 },
+            rx: { total: 98, total_bytes: 4900, loss: 1 },
+        });
+        const browserStats: CallStats = {
+            rtt: { min: 40, max: 60, avg: 50 },
+            tx: { total: 7, total_bytes: 700, loss: 0, bitrate_kbps: 60, audio_level: 0.3 },
+            rx: { total: 6, total_bytes: 600, loss: 1, bitrate_kbps: 58, audio_level: 0.4, jitter_ms: 12 },
+            audio_context: { output_latency_ms: 42 },
+        };
+        (transport.getStats as ReturnType<typeof vi.fn>).mockResolvedValue(browserStats);
+
+        expect(await call.getStats()).toEqual(browserStats);
     });
 
     it("call.on('stats', cb) emits warn-once deprecation", () => {

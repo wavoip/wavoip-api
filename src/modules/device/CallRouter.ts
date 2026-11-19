@@ -108,7 +108,7 @@ export class CallRouter {
             this.calls.get(id)?.applyServerStats(stats);
         });
         bind("call:peer:muted", (id, muted) => {
-            this.calls.get(id)?.emit("peerMuted", muted);
+            this.calls.get(id)?.applyServerPeerMuted(muted);
         });
     }
 
@@ -119,6 +119,10 @@ export class CallRouter {
     register(call: Call): Unsubscribe {
         this.calls.set(call.id, call);
         return () => this.calls.delete(call.id);
+    }
+
+    get(id: string): Call | undefined {
+        return this.calls.get(id);
     }
 
     has(id: string): boolean {

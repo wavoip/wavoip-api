@@ -54,7 +54,7 @@ A negociação ICE falhou em estabelecer um par válido entre os endpoints e a m
 
 * NAT simétrico em ambas as pontas sem TURN disponível.
 * Servidores TURN não configurados ou inacessíveis.
-* Bloqueio de UDP em toda a rede sem fallback para TCP/TURN.
+* Bloqueio de UDP em toda a rede sem fallback para TCP/TURN. Os servidores de mídia da Wavoip ainda não oferecem TURN: a rede do usuário precisa liberar UDP de saída até eles.
 
 **O que investigar**
 

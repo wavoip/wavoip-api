@@ -5,13 +5,22 @@ import type { CallFailReason } from "@/modules/device/CallFailReason";
 import type { Contact, DeviceStatus } from "@/modules/device/Device";
 import { io } from "socket.io-client";
 import type { Socket } from "socket.io-client";
+import { version as sdkVersion } from "../../../package.json";
+
+/**
+ * Socket caído guarda o emit em buffer e o callback nunca roda: sem teto, a Promise fica
+ * pendente para sempre e a UI trava em "cancelando".
+ */
+export const ACK_TIMEOUT_MS = 10_000;
+
+export const CALL_START_ACK_TIMEOUT_MS = 30_000;
 
 export function DeviceWebSocketFactory(token: string, platform?: string): DeviceSocket {
     const websocket = io("https://devices.wavoip.com", {
         transports: ["websocket"],
         path: `/${token}/websocket`,
         autoConnect: false,
-        auth: { version: "official", platform: platform },
+        auth: { version: "official", platform, sdkVersion, capabilities: ["unofficial-webrtc"] },
     }) as DeviceSocket;
 
     return websocket;
