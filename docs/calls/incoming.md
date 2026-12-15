@@ -33,7 +33,7 @@ wavoip.on("offer", async (offer) => {
 | Propriedade                       | Tipo            | Descrição                                               |
 | --------------------------------- | --------------- | ------------------------------------------------------- |
 | `id`                              | `string`        | Identificador único da chamada.                         |
-| `type`                            | `CallType`      | `"official"` (WebRTC) ou `"unofficial"` (relay).        |
+| `type`                            | `CallType`      | `"OFFICIAL"` ou `"UNOFFICIAL"`. O transporte segue a oferta do servidor; depois de aceitar, veja `transportKind` no `CallActive`. |
 | `direction`                       | `CallDirection` | Sempre `"INCOMING"` para ofertas.                       |
 | `peer`                            | `CallPeer`      | Telefone, nome de exibição e foto de perfil do chamador.|
 | `deviceToken`                     | `string`        | Token do dispositivo que recebeu a chamada.             |
@@ -53,6 +53,10 @@ const { call, err } = await offer.accept()
 // call: CallActive | null
 // err:  string | null
 ```
+
+Enquanto a oferta toca, o servidor pode trocar a mídia dela (por exemplo, de WebRTC para o relay, se a perna WebRTC cair antes do atendimento). A troca acontece no mesmo `Offer`, sem um segundo evento `offer`: o `accept()` usa a mídia mais recente. Um `accept()` já em andamento segue com a mídia que tinha, e um segundo `accept()` no mesmo `Offer` devolve `err`.
+
+`err` vem preenchido, e a mídia já liberada, quando o servidor recusa o atendimento, quando a confirmação dele não chega em 10 segundos (`ACK_TIMEOUT`, e então o SDK também manda encerrar a chamada no servidor) ou quando a chamada termina enquanto o atendimento é confirmado.
 
 {% hint style="warning" %}
 `accept()` solicita permissão de microfone se ainda não concedida. Certifique-se de chamá-la a partir de um contexto de gesto do usuário (clique em botão, etc.) para evitar restrições de política de autoplay do navegador.

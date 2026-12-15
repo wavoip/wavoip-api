@@ -12,7 +12,7 @@ documentação sem ler o código. Isso muda as regras de idioma e de comentário
 | Build / teste | Vite, Vitest |
 | WebSocket | Socket.IO |
 | HTTP | Axios |
-| Transporte de mídia | WebRTC (chamada oficial), WebSocket binário (chamada não oficial) |
+| Transporte de mídia | WebRTC (chamadas oficial e não oficial); a não oficial ainda vai no WebSocket binário quando o dispositivo escolhe o relay, depreciado |
 | Áudio no WebSocket | PCM Int16 a 16kHz, **não** µ-law/PCMU (ver `AudioWorkletOut`) |
 | Resample | LibSampleRateJs, dentro dos AudioWorklets |
 

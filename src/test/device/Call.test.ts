@@ -9,6 +9,27 @@ function makeCall(status: ConstructorParameters<typeof Call>[5] = "CALLING") {
 }
 
 describe("Call", () => {
+    describe("offered media", () => {
+        const webRTC = { type: "webRTC" as const, sdp: "v=0" };
+        const relay = { type: "relay" as const, host: "relay.example", port: "443" };
+
+        it("hands over the latest offered plan once", () => {
+            const call = Call.CreateOffer("id-1", "UNOFFICIAL", peer, "token-1", webRTC);
+
+            expect(call.replaceOfferedMedia(relay)).toBe(true);
+            expect(call.takeOfferedMedia()).toEqual(relay);
+            expect(call.takeOfferedMedia()).toBeNull();
+        });
+
+        it("refuses a replacement once the offer was taken", () => {
+            const call = Call.CreateOffer("id-1", "UNOFFICIAL", peer, "token-1", webRTC);
+            call.takeOfferedMedia();
+
+            expect(call.replaceOfferedMedia(relay)).toBe(false);
+            expect(call.takeOfferedMedia()).toBeNull();
+        });
+    });
+
     describe("CreateOffer", () => {
         it("sets direction=INCOMING and status=CALLING", () => {
             const call = Call.CreateOffer("id-1", "OFFICIAL", peer, "token-1");

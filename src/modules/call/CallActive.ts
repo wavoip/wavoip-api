@@ -3,7 +3,7 @@ import type { CallStats, ServerCallStats } from "@/modules/call/Stats";
 import type { Call, CallDirection, CallStatus, CallType } from "@/modules/device/Call";
 import type { CallFailReason } from "@/modules/device/CallFailReason";
 import type { ConnectivityIssue, IceDiagnostics } from "@/modules/media/ICEDiagnostics";
-import type { ITransport, TransportStatus } from "@/modules/media/ITransport";
+import type { ITransport, TransportKind, TransportStatus } from "@/modules/media/ITransport";
 import type { MediaManager } from "@/modules/media/MediaManager";
 import { warnDeprecated } from "@/modules/shared/deprecation";
 import { EventEmitter, type Unsubscribe } from "@/modules/shared/EventEmitter";
@@ -30,6 +30,11 @@ export interface CallActive {
     deviceToken: string;
     status: CallStatus;
     connectionStatus: TransportStatus;
+    /**
+     * Which transport carries this call's audio: `"webrtc"` or `"ws"` (the WebSocket relay,
+     * deprecated; the device may still choose it until it is shut off).
+     */
+    transportKind: TransportKind;
     /** Inbound (peer → local speaker) AnalyserNode. */
     audioAnalyserIn: Promise<AnalyserNode>;
     /** Outbound (local mic → peer) AnalyserNode. */
@@ -128,6 +133,7 @@ export function CallActiveProxy(
         type: call.type,
         deviceToken: call.deviceToken,
         direction: call.direction,
+        transportKind: transport.kind,
         audioAnalyserIn: transport.audioAnalyserIn,
         audioAnalyserOut: transport.audioAnalyserOut,
 
@@ -214,12 +220,12 @@ export function CallActiveProxy(
         },
     } as CallActive;
 
-    // Getters vivos: call.status, transport.status e transport.peerMuted mudam ao longo da
-    // vida do proxy, e uma cópia os congelaria no valor da construção.
+    // Getters vivos: call.status, transport.status e call.peerMuted mudam ao longo da vida
+    // do proxy, e uma cópia os congelaria no valor da construção.
     Object.defineProperties(proxy, {
         status: { get: () => call.status, enumerable: true },
         connectionStatus: { get: () => transport.status, enumerable: true },
-        peer: { get: () => ({ ...call.peer, muted: transport.peerMuted }), enumerable: true },
+        peer: { get: () => ({ ...call.peer, muted: call.peerMuted }), enumerable: true },
         device_token: {
             get: () => {
                 warnDeprecated("CallActive.device_token", "use `active.deviceToken` instead.");

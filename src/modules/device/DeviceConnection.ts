@@ -1,13 +1,19 @@
 import { type CallActive, CallActiveProxy } from "@/modules/call/CallActive";
 import { type CallOutgoing, CallOutgoingProxy } from "@/modules/call/CallOutgoing";
+import type { CallPeer } from "@/modules/call/Peer";
 import { type Offer, OfferProxy } from "@/modules/call/Offer";
 import { Call } from "@/modules/device/Call";
 import { CallRouter } from "@/modules/device/CallRouter";
 import { DeviceModel } from "@/modules/device/Device";
 import type { ConnectionStatus, Contact, DeviceStatus } from "@/modules/device/Device";
-import { type DeviceSocket, DeviceWebSocketFactory } from "@/modules/device/WebSocket";
-import type { MediaPlan, MediaPlanRelay, MediaPlanWebRTC } from "@/modules/device/WebSocket";
-import type { TransportOptions } from "@/modules/media/ITransport";
+import {
+    ACK_TIMEOUT_MS,
+    CALL_START_ACK_TIMEOUT_MS,
+    type DeviceSocket,
+    DeviceWebSocketFactory,
+} from "@/modules/device/WebSocket";
+import type { MediaPlan, MediaPlanRelay, MediaPlanWebRTC, WssResponse } from "@/modules/device/WebSocket";
+import type { ITransport, TransportOptions } from "@/modules/media/ITransport";
 import type { MediaManager } from "@/modules/media/MediaManager";
 import { WebRTCTransport } from "@/modules/media/WebRTC";
 import { WebsocketTransport } from "@/modules/media/WebSocket";
@@ -195,35 +201,27 @@ export class DeviceConnection extends EventEmitter<Events> implements Device {
         const { err } = this.device.canCall();
         if (err) return { err };
 
-        let mediaPlan: MediaPlan;
-        let preBuiltTransport: WebRTCTransport | undefined;
-        if (this.device.callType === "OFFICIAL") {
-            preBuiltTransport = new WebRTCTransport(this.mediaManager, undefined, this.transportOptions);
-            try {
-                const sdp = await preBuiltTransport.createOffer();
-                mediaPlan = { type: "webRTC", sdp };
-            } catch (e) {
-                await preBuiltTransport.stop();
-                return { err: e instanceof Error ? e.message : "Failed to create WebRTC offer" };
-            }
-        } else {
-            mediaPlan = { type: "none" };
-        }
+        const media = await this.prepareOutgoingMedia();
+        if ("err" in media) return { err: media.err };
+        const { mediaPlan, transport: preBuiltTransport } = media;
 
         const { promise, resolve } = Promise.withResolvers<
             { call: CallOutgoing; err?: undefined } | { call?: undefined; err: string }
         >();
 
-        this.wss.emit("call.start", to, mediaPlan, async (response) => {
-            if (response.type === "error") {
-                await preBuiltTransport?.stop();
-                return resolve({ err: response.result });
+        this.wss.timeout(CALL_START_ACK_TIMEOUT_MS).emit("call.start", to, mediaPlan, async (timeoutErr, response) => {
+            const reply: WssResponse<{ id: string; peer: CallPeer }> = timeoutErr
+                ? { type: "error", result: "ACK_TIMEOUT" }
+                : response;
+            if (reply.type === "error") {
+                await preBuiltTransport?.stop().catch(() => {});
+                return resolve({ err: reply.result });
             }
 
-            const { id, peer } = response.result;
+            const { id, peer } = reply.result;
             // O tipo vem do `device:init`, e não do `type` da resposta do `call.start`, que
-            // já devolveu OFFICIAL para device não oficial — e aí a projeção `call:stats` →
-            // `stats` nunca disparava.
+            // já devolveu OFFICIAL para device não oficial — e aí o mudo do par seguia o
+            // transporte em vez do `call:peer:muted` do servidor.
             const call = new Call(id, this.device.callType, "OUTGOING", peer, this.device.token, "RINGING");
             this.router.register(call);
             const outgoing = CallOutgoingProxy(
@@ -237,6 +235,20 @@ export class DeviceConnection extends EventEmitter<Events> implements Device {
         });
 
         return promise;
+    }
+
+    private async prepareOutgoingMedia(): Promise<
+        { mediaPlan: MediaPlan; transport?: WebRTCTransport } | { err: string }
+    > {
+        const transport = new WebRTCTransport(this.mediaManager, undefined, this.transportOptions);
+        try {
+            const sdp = await transport.createOffer();
+            return { mediaPlan: { type: "webRTC", sdp }, transport };
+        } catch (e) {
+            await transport.stop();
+            if (this.device.callType === "UNOFFICIAL") return { mediaPlan: { type: "none" } };
+            return { err: e instanceof Error ? e.message : "Failed to create WebRTC offer" };
+        }
     }
 
     onStatus(cb: (status: DeviceStatus) => void): () => void {
@@ -346,22 +358,30 @@ export class DeviceConnection extends EventEmitter<Events> implements Device {
     ) {
         ackOffer();
 
-        const call = this.device.receiveOffer(offerProps.id, offerProps.peer);
+        const pending = this.router.get(offerProps.id);
+        if (pending) {
+            pending.replaceOfferedMedia(offerProps.offer);
+            return;
+        }
+
+        const call = this.device.receiveOffer(offerProps.id, offerProps.peer, offerProps.offer);
         const unregister = this.router.register(call);
 
         const offer = OfferProxy(call, {
             onAccept: (call) => {
-                const mediaPlan = offerProps.offer;
+                const mediaPlan = call.takeOfferedMedia();
 
-                if (mediaPlan.type === "webRTC") {
-                    return this.acceptWebRTCOffer(call, mediaPlan);
+                if (mediaPlan?.type === "webRTC") {
+                    return this.acceptWebRTCOffer(call, mediaPlan, unregister);
                 }
 
-                if (mediaPlan.type === "relay") {
-                    return this.acceptRelayOffer(call, mediaPlan);
+                if (mediaPlan?.type === "relay") {
+                    return this.acceptRelayOffer(call, mediaPlan, unregister);
                 }
 
-                return Promise.reject("Unsupported media plan type");
+                return Promise.reject(
+                    mediaPlan ? `Unsupported media plan type: ${mediaPlan.type}` : "Offer already accepted",
+                );
             },
             // O servidor pode ou não ecoar `call:rejected`; a entrada sai do router já, para
             // não vazar se a resposta nunca chegar.
@@ -374,34 +394,73 @@ export class DeviceConnection extends EventEmitter<Events> implements Device {
         this.emit("offerReceived", offer);
     }
 
-    private async acceptWebRTCOffer(call: Call, mediaPlan: MediaPlanWebRTC): Promise<CallActive> {
+    private async acceptWebRTCOffer(
+        call: Call,
+        mediaPlan: MediaPlanWebRTC,
+        unregister: Unsubscribe,
+    ): Promise<CallActive> {
         const webRTC = new WebRTCTransport(this.mediaManager, mediaPlan.sdp, this.transportOptions);
-        await webRTC.start();
-
-        const answer = await webRTC.answer;
-        call.accept();
-        this.wss.emit("call.accept", call.id, { type: "webRTC", sdp: answer.sdp as string }, () => {});
-
-        const active = CallActiveProxy(call, webRTC, this.mediaManager, {
-            onEnd: (call) => {
-                this.wss.emit("call.end", call.id, () => {});
-            },
-        });
-        call.wireTransport(webRTC);
-        return active;
+        let refusal: string | null;
+        try {
+            await webRTC.start();
+            const answer = await webRTC.answer;
+            refusal = await this.sendAccept(call, { type: "webRTC", sdp: answer.sdp as string });
+        } catch (e) {
+            refusal = e instanceof Error ? e.message : String(e);
+        }
+        return this.completeAccept(call, webRTC, refusal, unregister);
     }
 
-    private acceptRelayOffer(call: Call, mediaPlan: MediaPlanRelay): Promise<CallActive> {
+    private async acceptRelayOffer(
+        call: Call,
+        mediaPlan: MediaPlanRelay,
+        unregister: Unsubscribe,
+    ): Promise<CallActive> {
         const wsTransport = new WebsocketTransport(this.mediaManager, mediaPlan, call.deviceToken, this.transportOptions);
-        call.accept();
-        const active = CallActiveProxy(call, wsTransport, this.mediaManager, {
+        const pendingRefusal = this.sendAccept(call, { type: "none" });
+        const startFailure = wsTransport.start().then(
+            () => null,
+            (e: unknown) => (e instanceof Error ? e.message : String(e)),
+        );
+
+        const [refusal, startError] = await Promise.all([pendingRefusal, startFailure]);
+        return this.completeAccept(call, wsTransport, refusal ?? startError, unregister);
+    }
+
+    private async completeAccept(
+        call: Call,
+        transport: ITransport,
+        refusal: string | null,
+        unregister: Unsubscribe,
+    ): Promise<CallActive> {
+        if (refusal === null && call.accept()) {
+            const active = this.activate(call, transport);
+            call.wireTransport(transport);
+            return active;
+        }
+
+        await transport.stop().catch(() => {});
+        unregister();
+        throw new Error(`call.accept failed for call ${call.id}: ${refusal ?? `call is already ${call.status}`}`);
+    }
+
+    private sendAccept(call: Call, answer: MediaPlan): Promise<string | null> {
+        const { promise, resolve } = Promise.withResolvers<string | null>();
+        this.wss.timeout(ACK_TIMEOUT_MS).emit("call.accept", call.id, answer, (timeoutErr, response) => {
+            if (timeoutErr) {
+                this.wss.emit("call.end", call.id, () => {});
+                return resolve("ACK_TIMEOUT");
+            }
+            resolve(response.type === "error" ? response.result : null);
+        });
+        return promise;
+    }
+
+    private activate(call: Call, transport: ITransport): CallActive {
+        return CallActiveProxy(call, transport, this.mediaManager, {
             onEnd: (call) => {
                 this.wss.emit("call.end", call.id, () => {});
             },
         });
-        call.wireTransport(wsTransport);
-        this.wss.emit("call.accept", call.id, { type: "none" }, () => {});
-        wsTransport.start();
-        return Promise.resolve(active);
     }
 }

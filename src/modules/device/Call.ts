@@ -30,6 +30,8 @@ export class Call extends EventEmitter<CallEvents> {
     // daqui.
     private lastStats: CallStats = makeEmptyCallStats();
     private transport: ITransport | null = null;
+    private serverPeerMuted = false;
+    private offeredMedia: MediaPlan | null = null;
 
     constructor(
         public readonly id: string,
@@ -68,8 +70,31 @@ export class Call extends EventEmitter<CallEvents> {
         this.emit("serverStats", stats);
         if (this.type !== "UNOFFICIAL") return;
         this.lastServerProjection = toCallStats(stats);
+        if (!this.transport) return;
         this.lastStats = this.mergeUnofficialStats();
         this.emit("stats", this.lastStats);
+    }
+
+    replaceOfferedMedia(mediaPlan: MediaPlan): boolean {
+        if (this.offeredMedia === null) return false;
+        this.offeredMedia = mediaPlan;
+        return true;
+    }
+
+    takeOfferedMedia(): MediaPlan | null {
+        const mediaPlan = this.offeredMedia;
+        this.offeredMedia = null;
+        return mediaPlan;
+    }
+
+    applyServerPeerMuted(muted: boolean): void {
+        this.serverPeerMuted = muted;
+        this.emit("peerMuted", muted);
+    }
+
+    get peerMuted(): boolean {
+        if (this.type === "UNOFFICIAL") return this.serverPeerMuted;
+        return this.transport?.peerMuted ?? false;
     }
 
     async getStats(): Promise<CallStats> {
@@ -96,15 +121,19 @@ export class Call extends EventEmitter<CallEvents> {
 
     /**
      * Chamada OFFICIAL usa só as stats do WebRTC. Na UNOFFICIAL nenhum dos lados tem o
-     * quadro inteiro: RTT, perda e totais vêm do `call:stats` do servidor, e bitrate,
-     * nível de áudio, jitter e latência de saída só o cliente mede.
+     * quadro inteiro, em qualquer transporte: perda e totais são da perna do WhatsApp e vêm
+     * do `call:stats`, e bitrate, nível de áudio, jitter e latência de saída só o cliente
+     * mede. O RTT é o da perna do cliente: no relay WS quem mede é o servidor, pelo
+     * keepalive do WSS; no WebRTC é o navegador, e o do servidor fica sem medição.
      */
     private mergeUnofficialStats(): CallStats {
-        const base = this.lastServerProjection ?? makeEmptyCallStats();
+        const server = this.lastServerProjection;
         const t = this.lastTransportStats;
-        if (!t) return base;
+        if (!t) return server ?? makeEmptyCallStats();
+        const onWebRTC = this.transport !== null && isRTCTransport(this.transport);
+        const base = server ?? (onWebRTC ? t : makeEmptyCallStats());
         return {
-            rtt: base.rtt,
+            rtt: onWebRTC ? t.rtt : base.rtt,
             tx: {
                 ...base.tx,
                 bitrate_kbps: t.tx.bitrate_kbps,
@@ -131,20 +160,20 @@ export class Call extends EventEmitter<CallEvents> {
         // desconectado por instantes é passageiro. Quem encerra são só os eventos terminais
         // `call:*` da sinalização (B3).
         transport.on("statusChanged", (s) => this.emit("connectionStatus", s));
-        transport.on("peerMuted", (m) => this.emit("peerMuted", m));
+        transport.on("peerMuted", (m) => {
+            if (this.type !== "UNOFFICIAL") this.emit("peerMuted", m);
+        });
 
-        if (this.type === "OFFICIAL") {
-            transport.on("statsChanged", (s) => {
+        transport.on("statsChanged", (s) => {
+            if (this.type === "OFFICIAL") {
                 this.lastStats = s;
                 this.emit("stats", s);
-            });
-        } else {
-            transport.on("statsChanged", (s) => {
-                this.lastTransportStats = s;
-                this.lastStats = this.mergeUnofficialStats();
-                this.emit("stats", this.lastStats);
-            });
-        }
+                return;
+            }
+            this.lastTransportStats = s;
+            this.lastStats = this.mergeUnofficialStats();
+            this.emit("stats", this.lastStats);
+        });
 
         if (!isRTCTransport(transport)) return;
         transport.on("iceDiagnostics", (d) => this.emit("iceDiagnostics", d));
@@ -154,8 +183,10 @@ export class Call extends EventEmitter<CallEvents> {
         for (const issue of transport.emittedConnectivityIssues) this.emit("connectivityIssue", issue);
     }
 
-    static CreateOffer(id: string, type: CallType, peer: Peer, deviceToken: string) {
-        return new Call(id, type, "INCOMING", peer, deviceToken, "CALLING");
+    static CreateOffer(id: string, type: CallType, peer: Peer, deviceToken: string, offeredMedia?: MediaPlan) {
+        const call = new Call(id, type, "INCOMING", peer, deviceToken, "CALLING");
+        call.offeredMedia = offeredMedia ?? null;
+        return call;
     }
 }
 

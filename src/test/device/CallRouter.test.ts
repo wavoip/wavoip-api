@@ -3,6 +3,7 @@ import { Call } from "@/modules/device/Call";
 import { CallRouter } from "@/modules/device/CallRouter";
 import type { DeviceSocket } from "@/modules/device/WebSocket";
 import { EventEmitter } from "@/modules/shared/EventEmitter";
+import { FakeTransport } from "@/test/fakes/FakeTransport";
 import { describe, expect, it, vi } from "vitest";
 
 const peer = { phone: "5511999999999", displayName: null, profilePicture: null };
@@ -105,11 +106,12 @@ describe("CallRouter", () => {
             expect(cb).toHaveBeenCalledWith(stats);
         });
 
-        it("UNOFFICIAL call:stats also emits 'stats' projected from client-leg RTT and tx/rx", () => {
+        it("call:stats over the WS relay also emits 'stats' projected from client-leg RTT and tx/rx", () => {
             const socket = makeMockSocket();
             const router = new CallRouter(socket as unknown as DeviceSocket);
             router.start();
             const call = makeCall("call-1", "UNOFFICIAL");
+            call.wireTransport(new FakeTransport());
             router.register(call);
             const cb = vi.fn();
             call.on("stats", cb);
@@ -129,7 +131,7 @@ describe("CallRouter", () => {
             });
         });
 
-        it("OFFICIAL call:stats does NOT emit 'stats' (WebRTC transport is source of truth)", () => {
+        it("OFFICIAL call:stats does NOT emit 'stats' (the browser's WebRTC stats are the source)", () => {
             const socket = makeMockSocket();
             const router = new CallRouter(socket as unknown as DeviceSocket);
             router.start();
@@ -146,6 +148,18 @@ describe("CallRouter", () => {
             emitSocket(socket, "call:stats", call.id, stats);
 
             expect(cb).not.toHaveBeenCalled();
+        });
+
+        it("call:peer:muted sets the UNOFFICIAL call's peerMuted", () => {
+            const socket = makeMockSocket();
+            const router = new CallRouter(socket as unknown as DeviceSocket);
+            router.start();
+            const call = makeCall("call-1", "UNOFFICIAL");
+            router.register(call);
+
+            emitSocket(socket, "call:peer:muted", call.id, true);
+
+            expect(call.peerMuted).toBe(true);
         });
 
         it("call:peer:muted emits peerMuted with the server-reported value", () => {

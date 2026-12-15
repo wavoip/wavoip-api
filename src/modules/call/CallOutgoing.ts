@@ -1,21 +1,15 @@
 import { type CallActive, CallActiveProxy } from "@/modules/call/CallActive";
 import type { CallPeer } from "@/modules/call/Peer";
 import type { Call, CallDirection, CallStatus, CallType } from "@/modules/device/Call";
-import type { DeviceSocket, MediaPlan } from "@/modules/device/WebSocket";
+import { ACK_TIMEOUT_MS, type DeviceSocket, type MediaPlan } from "@/modules/device/WebSocket";
 import type { ConnectivityIssue, IceDiagnostics } from "@/modules/media/ICEDiagnostics";
 import type { ITransport, TransportOptions } from "@/modules/media/ITransport";
 import type { MediaManager } from "@/modules/media/MediaManager";
-import { WebRTCTransport } from "@/modules/media/WebRTC";
+import type { WebRTCTransport } from "@/modules/media/WebRTC";
 import { WebsocketTransport } from "@/modules/media/WebSocket";
 import { warnDeprecated } from "@/modules/shared/deprecation";
 import { EventEmitter, type Unsubscribe } from "@/modules/shared/EventEmitter";
 import { forwardEvents } from "@/modules/shared/forwardEvents";
-
-/**
- * Socket caído guarda o emit em buffer e o callback nunca roda: sem teto, a Promise fica
- * pendente para sempre e a UI trava em "cancelando".
- */
-const ACK_TIMEOUT_MS = 10_000;
 
 /**
  * A única recusa que significa chamada ainda de pé: o outro lado atendeu entre o clique
@@ -70,6 +64,7 @@ export function CallOutgoingProxy(
 ): CallOutgoing {
     const emitter = new EventEmitter<CallOutgoingEvents>();
 
+    let ended = false;
     let disposed = false;
     const dispose = (): Promise<void> => {
         if (disposed) return Promise.resolve();
@@ -78,34 +73,58 @@ export function CallOutgoingProxy(
         return Promise.resolve(preBuiltTransport.stop()).catch(() => {});
     };
 
+    // `disposed` só é marcado depois da passagem dar certo: marcado antes, uma exceção
+    // no meio do await deixaria o preBuiltTransport órfão (microfone vivo, pc aberto),
+    // porque o dispose() seguinte pararia na flag (B7).
+    const abandon = (): void => {
+        if (ended) return;
+        ended = true;
+        wss.emit("call.end", call.id, () => {});
+        emitter.emit("ended");
+    };
+
+    const completePreBuilt = async (transport: WebRTCTransport, sdp: string): Promise<ITransport | null> => {
+        try {
+            await transport.setAnswer(sdp);
+            await transport.start();
+        } catch {
+            await transport.stop().catch(() => {});
+            disposed = true;
+            abandon();
+            return null;
+        }
+        disposed = true;
+        return transport;
+    };
+
+    const switchToRelay = async (mediaPlan: MediaPlan): Promise<ITransport | null> => {
+        await dispose();
+        if (mediaPlan.type !== "relay") {
+            abandon();
+            return null;
+        }
+        const transport = new WebsocketTransport(mediaManager, mediaPlan, call.deviceToken, transportOptions);
+        try {
+            await transport.start();
+        } catch {
+            await transport.stop().catch(() => {});
+            abandon();
+            return null;
+        }
+        return transport;
+    };
+
     call.on("answered", async (mediaPlan) => {
         call.accept();
 
-        let transport: ITransport;
-        if (preBuiltTransport && mediaPlan.type === "webRTC") {
-            // `disposed` só é marcado depois da passagem dar certo: marcado antes, uma exceção
-            // no meio do await deixaria o preBuiltTransport órfão (microfone vivo, pc aberto),
-            // porque o dispose() seguinte pararia na flag (B7).
-            try {
-                await preBuiltTransport.setAnswer(mediaPlan.sdp);
-                await preBuiltTransport.start();
-            } catch {
-                await preBuiltTransport.stop().catch(() => {});
-                disposed = true;
-                emitter.emit("ended");
-                return;
-            }
-            disposed = true;
-            transport = preBuiltTransport;
-        } else {
-            await dispose();
-            transport = createTransport(mediaPlan, mediaManager, call.deviceToken, transportOptions);
-            await transport.start();
-
-            if (mediaPlan.type === "webRTC") {
-                const answer = await (transport as WebRTCTransport).answer;
-                wss.emit("call.accept", call.id, { type: "webRTC", sdp: answer.sdp as string }, () => {});
-            }
+        const transport =
+            preBuiltTransport && mediaPlan.type === "webRTC"
+                ? await completePreBuilt(preBuiltTransport, mediaPlan.sdp)
+                : await switchToRelay(mediaPlan);
+        if (!transport) return;
+        if (ended) {
+            await transport.stop().catch(() => {});
+            return;
         }
 
         call.wireTransport(transport);
@@ -131,6 +150,8 @@ export function CallOutgoingProxy(
         void dispose();
     });
     call.on("ended", () => {
+        if (ended) return;
+        ended = true;
         emitter.emit("ended");
         void dispose();
     });
@@ -251,21 +272,4 @@ export function CallOutgoingProxy(
     });
 
     return proxy;
-}
-
-function createTransport(
-    mediaPlan: MediaPlan,
-    mediaManager: MediaManager,
-    deviceToken: string,
-    transportOptions?: TransportOptions,
-): ITransport {
-    if (mediaPlan.type === "webRTC") {
-        return new WebRTCTransport(mediaManager, mediaPlan.sdp, transportOptions);
-    }
-
-    if (mediaPlan.type === "relay") {
-        return new WebsocketTransport(mediaManager, mediaPlan, deviceToken, transportOptions);
-    }
-
-    throw new Error(`Unsupported media plan type: ${mediaPlan.type}`);
 }
