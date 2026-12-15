@@ -8,7 +8,7 @@ icon: phone
 Um objeto `CallActive` é fornecido quando uma oferta recebida é aceita ou quando uma chamada realizada é atendida pelo destinatário. Ele oferece controle total sobre a chamada em andamento.
 
 {% hint style="warning" %}
-**Relay WebSocket depreciado para chamadas não oficiais.** A partir da 2.9.0, o SDK oferece WebRTC também na chamada não oficial. O relay WebSocket (`transportKind === "ws"`) será desligado em **data a definir**. Até lá, quem escolhe o transporte é o dispositivo: mesmo com o SDK oferecendo WebRTC, ele ainda pode responder com o relay. O SDK também cai no relay quando o navegador não consegue criar a oferta WebRTC. Versões anteriores à 2.9.0 usam só o relay e param de funcionar no desligamento; atualize até lá.
+**Relay WebSocket depreciado para chamadas não oficiais.** A partir da 2.9.0, o SDK oferece WebRTC também na chamada não oficial. O relay WebSocket (`transportKind === "ws"`) terá suporte **até o fim de fevereiro de 2027** e depois será desligado. Até lá, quem escolhe o transporte é o dispositivo: mesmo com o SDK oferecendo WebRTC, ele ainda pode responder com o relay. O SDK também cai no relay quando o navegador não consegue criar a oferta WebRTC. Versões anteriores à 2.9.0 usam só o relay e param de funcionar no desligamento; atualize até lá.
 {% endhint %}
 
 ---
