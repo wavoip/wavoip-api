@@ -76,7 +76,9 @@ export class RTCConnection extends EventEmitter<RTCConnectionEvents> implements 
 
         this.pc.onconnectionstatechange = () => {
             if (this.pc.connectionState === "connecting") this.setStatus("connecting");
-            if (this.pc.connectionState === "disconnected" || this.pc.connectionState === "closed") {
+            // Com o UDP bloqueado o estado vai de "connecting" direto a "failed", sem passar por
+            // "disconnected".
+            if (["disconnected", "failed", "closed"].includes(this.pc.connectionState)) {
                 this.setStatus("disconnected");
             }
             if (this.pc.connectionState === "connected") this.setStatus("connected");

@@ -97,14 +97,14 @@ type CallStats = {
     tx: {
         total:        number  // Pacotes enviados
         total_bytes:  number  // Bytes enviados
-        loss:         number  // Perda de pacotes
+        loss:         number  // Pacotes perdidos (contagem, não percentual)
         bitrate_kbps: number  // Bitrate de envio na última janela de tick
         audio_level:  number  // RMS do microfone (0–1)
     }
     rx: {
         total:        number  // Pacotes recebidos
         total_bytes:  number  // Bytes recebidos
-        loss:         number  // Perda de pacotes
+        loss:         number  // Pacotes perdidos (contagem, não percentual)
         bitrate_kbps: number  // Bitrate de recepção na última janela de tick
         audio_level:  number  // RMS do alto-falante (0–1)
         jitter_ms:    number  // Jitter estimado (RFC 3550)

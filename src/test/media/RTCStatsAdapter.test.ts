@@ -59,11 +59,30 @@ describe("RTCStatsAdapter", () => {
         expect(s.audio_context.output_latency_ms).toBeCloseTo(30);
     });
 
-    it("absorbs outbound-rtp/audio bytes into tx.total_bytes", async () => {
-        const pc = makePc([[{ type: "outbound-rtp", kind: "audio", bytesSent: 500 }]]);
+    it("absorbs outbound-rtp/audio into tx.total_bytes and tx.total", async () => {
+        const pc = makePc([[{ type: "outbound-rtp", kind: "audio", bytesSent: 500, packetsSent: 25 }]]);
         const adapter = new RTCStatsAdapter(pc, makeAudioContext());
         await adapter.refresh();
         expect(adapter.snapshot().tx.total_bytes).toBe(500);
+        expect(adapter.snapshot().tx.total).toBe(25);
+    });
+
+    it("reports the browser's cumulative byte counters as they are, without summing refreshes", async () => {
+        const pc = makePc([
+            [
+                { type: "inbound-rtp", kind: "audio", bytesReceived: 1000 },
+                { type: "outbound-rtp", kind: "audio", bytesSent: 800 },
+            ],
+            [
+                { type: "inbound-rtp", kind: "audio", bytesReceived: 3000 },
+                { type: "outbound-rtp", kind: "audio", bytesSent: 2400 },
+            ],
+        ]);
+        const adapter = new RTCStatsAdapter(pc, makeAudioContext());
+        await adapter.refresh();
+        await adapter.refresh();
+        expect(adapter.snapshot().rx.total_bytes).toBe(3000);
+        expect(adapter.snapshot().tx.total_bytes).toBe(2400);
     });
 
     it("absorbs media-source/audio into tx.audio_level", async () => {
@@ -73,14 +92,14 @@ describe("RTCStatsAdapter", () => {
         expect(adapter.snapshot().tx.audio_level).toBe(0.7);
     });
 
-    it("absorbs remote-inbound-rtp/audio: tx loss/total + rolling RTT", async () => {
+    it("absorbs remote-inbound-rtp/audio: tx loss + rolling RTT in milliseconds", async () => {
         const pc = makePc([[
             {
                 type: "remote-inbound-rtp",
                 kind: "audio",
                 packetsLost: 3,
-                packetsReceived: 200,
                 roundTripTime: 0.04,
+                totalRoundTripTime: 0.04,
                 roundTripTimeMeasurements: 1,
             },
         ]]);
@@ -88,10 +107,23 @@ describe("RTCStatsAdapter", () => {
         await adapter.refresh();
         const s = adapter.snapshot();
         expect(s.tx.loss).toBe(3);
-        expect(s.tx.total).toBe(200);
-        expect(s.rtt.avg).toBeCloseTo(0.04);
-        expect(s.rtt.min).toBeCloseTo(0.04);
-        expect(s.rtt.max).toBeCloseTo(0.04);
+        expect(s.rtt.avg).toBeCloseTo(40);
+        expect(s.rtt.min).toBeCloseTo(40);
+        expect(s.rtt.max).toBeCloseTo(40);
+    });
+
+    it("averages RTT over the measurements, however many times the same one is read", async () => {
+        const rtt = (roundTripTime: number, totalRoundTripTime: number, roundTripTimeMeasurements: number) => [
+            { type: "remote-inbound-rtp", kind: "audio", roundTripTime, totalRoundTripTime, roundTripTimeMeasurements },
+        ];
+        const second = rtt(0.1, 0.14, 2);
+        const adapter = new RTCStatsAdapter(makePc([rtt(0.04, 0.04, 1), second, second, second]), makeAudioContext());
+        for (let i = 0; i < 4; i++) await adapter.refresh();
+
+        const s = adapter.snapshot();
+        expect(s.rtt.avg).toBeCloseTo(70);
+        expect(s.rtt.min).toBeCloseTo(40);
+        expect(s.rtt.max).toBeCloseTo(100);
     });
 
     it("computes bitrate from byte deltas across consecutive refreshes", async () => {
