@@ -444,6 +444,7 @@ describe("WebRTCTransport", () => {
                         type: "remote-inbound-rtp",
                         kind: "audio",
                         roundTripTime: 0.05,
+                        totalRoundTripTime: 0.05,
                         roundTripTimeMeasurements: 1,
                         packetsLost: 0,
                         packetsReceived: 10,
@@ -463,7 +464,7 @@ describe("WebRTCTransport", () => {
 
             expect(cb).toHaveBeenCalled();
             const emittedStats = cb.mock.calls[0][0];
-            expect(emittedStats.rtt.avg).toBeGreaterThan(0);
+            expect(emittedStats.rtt.avg).toBeCloseTo(50);
         });
 
         it("captures rx jitter and audio levels from getStats", async () => {

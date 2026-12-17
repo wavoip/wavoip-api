@@ -37,7 +37,7 @@ export class RTCStatsAdapter implements IStatsAdapter {
     }
 
     private absorbInbound(stat: RTCInboundRtpStreamStats & { audioLevel?: number; jitter?: number }): number {
-        if (stat.bytesReceived) this.cache.rx.total_bytes += stat.bytesReceived;
+        if (stat.bytesReceived) this.cache.rx.total_bytes = stat.bytesReceived;
         if (stat.packetsLost) this.cache.rx.loss = stat.packetsLost;
         if (stat.packetsReceived) this.cache.rx.total = stat.packetsReceived;
         if (typeof stat.audioLevel === "number") this.cache.rx.audio_level = stat.audioLevel;
@@ -46,7 +46,8 @@ export class RTCStatsAdapter implements IStatsAdapter {
     }
 
     private absorbOutbound(stat: RTCOutboundRtpStreamStats): number {
-        if (stat.bytesSent) this.cache.tx.total_bytes += stat.bytesSent;
+        if (stat.bytesSent) this.cache.tx.total_bytes = stat.bytesSent;
+        if (stat.packetsSent) this.cache.tx.total = stat.packetsSent;
         return stat.bytesSent ?? 0;
     }
 
@@ -56,15 +57,14 @@ export class RTCStatsAdapter implements IStatsAdapter {
 
     private absorbRemoteInbound(stat: RemoteInboundAudioStat): void {
         if (stat.packetsLost) this.cache.tx.loss = stat.packetsLost;
-        if (stat.packetsReceived) this.cache.tx.total = stat.packetsReceived;
-        if (!stat.roundTripTime || !stat.roundTripTimeMeasurements) return;
-        this.foldRtt(stat.roundTripTime, stat.roundTripTimeMeasurements);
+        if (!stat.roundTripTime || !stat.totalRoundTripTime || !stat.roundTripTimeMeasurements) return;
+        this.cache.rtt.avg = (stat.totalRoundTripTime * 1000) / stat.roundTripTimeMeasurements;
+        this.widenRttRange(stat.roundTripTime * 1000);
     }
 
-    private foldRtt(rtt: number, measurements: number): void {
-        this.cache.rtt.avg += (rtt - this.cache.rtt.avg) / measurements;
-        if (this.cache.rtt.min === 0 || this.cache.rtt.min > rtt) this.cache.rtt.min = rtt;
-        if (this.cache.rtt.max < rtt) this.cache.rtt.max = rtt;
+    private widenRttRange(rttMs: number): void {
+        if (this.cache.rtt.min === 0 || this.cache.rtt.min > rttMs) this.cache.rtt.min = rttMs;
+        if (this.cache.rtt.max < rttMs) this.cache.rtt.max = rttMs;
     }
 
     private updateBitrateSample(curBytesReceived: number, curBytesSent: number): void {
@@ -85,8 +85,8 @@ export class RTCStatsAdapter implements IStatsAdapter {
 type RemoteInboundAudioStat = RTCStats & {
     kind: "audio";
     packetsLost?: number;
-    packetsReceived?: number;
     roundTripTime?: number;
+    totalRoundTripTime?: number;
     roundTripTimeMeasurements?: number;
 };
 

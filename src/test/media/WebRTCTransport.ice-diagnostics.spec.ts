@@ -18,6 +18,20 @@ describe("WebRTCTransport ICE diagnostics", () => {
         vi.useRealTimers();
     });
 
+    describe("connection status", () => {
+        it("goes from connecting to disconnected when the connection fails without ever connecting", () => {
+            const transport = new WebRTCTransport(makeMockMediaManager() as never);
+            const cb = vi.fn();
+            transport.on("statusChanged", cb);
+
+            pcFactory.last()._fireConnectionState("connecting");
+            pcFactory.last()._fireConnectionState("failed");
+
+            expect(cb.mock.calls).toEqual([["connecting"], ["disconnected"]]);
+            expect(transport.status).toBe("disconnected");
+        });
+    });
+
     describe("candidate counting", () => {
         it("counts candidates by type from onicecandidate events", async () => {
             const mm = makeMockMediaManager();

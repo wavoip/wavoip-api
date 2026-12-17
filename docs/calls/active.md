@@ -176,7 +176,7 @@ type CallStats = {
     tx: {
         total:        number  // pacotes enviados
         total_bytes:  number
-        loss:         number  // perda de pacotes (0–1 ou contagem)
+        loss:         number  // pacotes perdidos (contagem, não percentual)
         bitrate_kbps: number  // janela do último tick
         audio_level:  number  // RMS do microfone (0–1)
     }
@@ -244,7 +244,7 @@ Veja [Tipos → Diagnóstico ICE](../types.md#diagnostico-ice) para os payloads 
 
 ## Recuperação de conexão
 
-No transporte `webrtc` não há reconexão pela biblioteca: o navegador recupera sozinho uma queda curta do ICE (`connectionStatus` vai a `"disconnected"` e volta a `"connected"`), e uma falha do ICE emite `connectivityIssue` com `ICE_CONNECTION_FAILED`.
+No transporte `webrtc` não há reconexão pela biblioteca: o navegador recupera sozinho uma queda curta do ICE (`connectionStatus` vai a `"disconnected"` e volta a `"connected"`), e uma falha do ICE leva `connectionStatus` a `"disconnected"` e emite `connectivityIssue` com `ICE_CONNECTION_FAILED`.
 
 No transporte `ws` (relay), o WebSocket se reconecta automaticamente em desconexões inesperadas. O evento `connectionStatus` rastreia isso:
 
